@@ -180,9 +180,10 @@ docker-test: ci-image ## Run make install && make test in a container, with thro
 	@docker rm -f $(TEST_NET)-pg $(TEST_NET)-minio >/dev/null 2>&1; docker network rm $(TEST_NET) >/dev/null 2>&1; true
 	docker network create $(TEST_NET)
 	docker run -d --name $(TEST_NET)-pg --network $(TEST_NET) -e POSTGRES_USER=joshuahq -e POSTGRES_PASSWORD=joshuahq -e POSTGRES_DB=joshuahq_test postgres:16-alpine
-	docker run -d --name $(TEST_NET)-minio --network $(TEST_NET) -e MINIO_ROOT_USER=joshuahq -e MINIO_ROOT_PASSWORD=joshuahq-dev-secret minio/minio:RELEASE.2024-12-18T13-15-44Z server /data
+	docker run -d --name $(TEST_NET)-minio --network $(TEST_NET) -e MINIO_ROOT_USER=joshuahq -e MINIO_ROOT_PASSWORD=joshuahq-dev-secret bitnamilegacy/minio@sha256:451fe6858cb770cc9d0e77ba811ce287420f781c7c1b806a386f6896471a349c
 	@rc=0; i=0; \
-	until docker exec $(TEST_NET)-pg pg_isready -h 127.0.0.1 -U joshuahq >/dev/null 2>&1 && \
+	until docker logs $(TEST_NET)-minio 2>&1 | grep -q "MinIO setup finished" && \
+	      docker exec $(TEST_NET)-pg pg_isready -h 127.0.0.1 -U joshuahq >/dev/null 2>&1 && \
 	      docker exec $(TEST_NET)-minio mc alias set t http://127.0.0.1:9000 joshuahq joshuahq-dev-secret >/dev/null 2>&1; do \
 		i=$$((i+1)); [ $$i -lt 60 ] || { echo "ERROR: Postgres/MinIO not ready"; rc=1; break; }; sleep 1; done; \
 	[ $$rc -ne 0 ] || docker exec $(TEST_NET)-minio mc mb -p t/joshuahq || rc=$$?; \
