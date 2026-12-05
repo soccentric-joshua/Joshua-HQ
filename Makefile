@@ -174,8 +174,20 @@ docker-install: ## Verify Docker is installed and usable without sudo
 ci-image: docker-install ## Build the test/lint container (docker/ci.Dockerfile)
 	@docker image inspect joshuahq-ci >/dev/null 2>&1 || docker build -t joshuahq-ci -f docker/ci.Dockerfile docker
 
-docker-test: ci-image ## Run make install && make test inside a container
-	docker run --rm -u $$(id -u):$$(id -g) -e HOME=/tmp -e npm_config_cache=/tmp/.npm -v $(CURDIR):$(CURDIR) -w $(CURDIR) joshuahq-ci sh -c 'make install && make test'
+TEST_NET := joshuahq-test
+
+docker-test: ci-image ## Run make install && make test in a container, with throwaway Postgres + MinIO
+	@docker rm -f $(TEST_NET)-pg $(TEST_NET)-minio >/dev/null 2>&1; docker network rm $(TEST_NET) >/dev/null 2>&1; true
+	docker network create $(TEST_NET)
+	docker run -d --name $(TEST_NET)-pg --network $(TEST_NET) -e POSTGRES_USER=joshuahq -e POSTGRES_PASSWORD=joshuahq -e POSTGRES_DB=joshuahq_test postgres:16-alpine
+	docker run -d --name $(TEST_NET)-minio --network $(TEST_NET) -e MINIO_ROOT_USER=joshuahq -e MINIO_ROOT_PASSWORD=joshuahq-dev-secret minio/minio:RELEASE.2024-12-18T13-15-44Z server /data
+	@rc=0; i=0; \
+	until docker exec $(TEST_NET)-pg pg_isready -h 127.0.0.1 -U joshuahq >/dev/null 2>&1 && \
+	      docker exec $(TEST_NET)-minio mc alias set t http://127.0.0.1:9000 joshuahq joshuahq-dev-secret >/dev/null 2>&1; do \
+		i=$$((i+1)); [ $$i -lt 60 ] || { echo "ERROR: Postgres/MinIO not ready"; rc=1; break; }; sleep 1; done; \
+	[ $$rc -ne 0 ] || docker exec $(TEST_NET)-minio mc mb -p t/joshuahq || rc=$$?; \
+	[ $$rc -ne 0 ] || docker run --rm --network $(TEST_NET) -u $$(id -u):$$(id -g) -e HOME=/tmp -e npm_config_cache=/tmp/.npm -v $(CURDIR):$(CURDIR) -w $(CURDIR) joshuahq-ci sh -c 'make install && make test TEST_DATABASE_URL=postgresql+asyncpg://joshuahq:joshuahq@$(TEST_NET)-pg:5432/joshuahq_test S3_ENDPOINT_URL=http://$(TEST_NET)-minio:9000' || rc=$$?; \
+	docker rm -f $(TEST_NET)-pg $(TEST_NET)-minio >/dev/null; docker network rm $(TEST_NET) >/dev/null; exit $$rc
 
 docker-lint: ci-image ## Run make install && make lint inside a container
 	docker run --rm -u $$(id -u):$$(id -g) -e HOME=/tmp -e npm_config_cache=/tmp/.npm -v $(CURDIR):$(CURDIR) -w $(CURDIR) joshuahq-ci sh -c 'make install && make lint'
